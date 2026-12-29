@@ -3260,13 +3260,12 @@ mod tests {
         let header_start = Label::new();
         let header_end = Label::new();
         let end = Label::new();
-        let section = Section::with_endian(LittleEndian)
-            .initial_length(&length)
-            .mark(&start)
+        let section = Section::with_endian(Endian::Little)
+            .initial_length(Format::Dwarf32, &length, &start)
             .D16(5)
             .D8(4)
             .D8(0)
-            .word_label(&header_length, Format::Dwarf32)
+            .word_label(Format::Dwarf32.word_size(), &header_length)
             .mark(&header_start)
             .D8(1)
             .D8(1)
@@ -3297,7 +3296,7 @@ mod tests {
         assert_eq!(header.include_directories().len(), 1);
         assert_eq!(header.file_names().len(), 1000);
         for file in header.file_names() {
-            assert_eq!(file.path_name(), AttributeValue::String(input.string(b"")));
+            assert_eq!(file.path_name(), AttributeValue::String(EndianSlice::new(b"", LittleEndian)));
         }
     }
 
