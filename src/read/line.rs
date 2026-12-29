@@ -3296,7 +3296,10 @@ mod tests {
         assert_eq!(header.include_directories().len(), 1);
         assert_eq!(header.file_names().len(), 1000);
         for file in header.file_names() {
-            assert_eq!(file.path_name(), AttributeValue::String(EndianSlice::new(b"", LittleEndian)));
+            assert_eq!(
+                file.path_name(),
+                AttributeValue::String(EndianSlice::new(b"", LittleEndian))
+            );
         }
     }
 
