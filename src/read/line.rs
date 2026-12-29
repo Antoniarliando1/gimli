@@ -1055,6 +1055,21 @@ where
     comp_file: Option<FileEntry<R, Offset>>,
 }
 
+/// Reserve capacity for at most `count` entries, bounded by the remaining input.
+///
+/// An entry can be much larger in memory than its encoded form. Reserving
+/// `count.min(remaining / size_of::<T>())` entries keeps the reserved bytes
+/// from exceeding the remaining input, so a crafted count cannot force a
+/// large allocation before the entries are validated. Valid inputs are
+/// unaffected: entries beyond the bound are still parsed, and the vector
+/// grows as needed.
+fn bounded_reserve<T>(vec: &mut Vec<T>, count: u64, remaining: u64) -> usize {
+    let entry_size = core::mem::size_of::<T>() as u64;
+    let bounded = count.min(remaining / entry_size.max(1)) as usize;
+    vec.reserve(bounded);
+    bounded
+}
+
 impl<R, Offset> LineProgramHeader<R, Offset>
 where
     R: Reader<Offset = Offset>,
@@ -1353,7 +1368,7 @@ where
             comp_dir = None;
             directory_entry_format = FileEntryFormat::parse(rest)?;
             let count = rest.read_uleb128()?;
-            include_directories.reserve(count.min(rest.len().into_u64()) as usize);
+            bounded_reserve(&mut include_directories, count, rest.len().into_u64());
             for _ in 0..count {
                 include_directories.push(parse_directory_v5(
                     rest,
@@ -1389,7 +1404,7 @@ where
             comp_file = None;
             file_name_entry_format = FileEntryFormat::parse(rest)?;
             let count = rest.read_uleb128()?;
-            file_names.reserve(count.min(rest.len().into_u64()) as usize);
+            bounded_reserve(&mut file_names, count, rest.len().into_u64());
             for _ in 0..count {
                 file_names.push(parse_file_v5(rest, encoding, &file_name_entry_format)?);
             }
@@ -3210,6 +3225,81 @@ mod tests {
             );
             assert_eq!(header.file_names(), expected_file_names);
             assert_eq!(header.file(0), Some(&expected_file_names[0]));
+        }
+    }
+
+    #[test]
+    fn test_bounded_reserve() {
+        // A count far larger than the remaining input must not reserve
+        // capacity for more entries than could fit in that input.
+        let mut entries: Vec<[u8; 112]> = Vec::new();
+        let reserved = bounded_reserve(&mut entries, 1_000_000, 1_000_000);
+        assert_eq!(reserved, 1_000_000 / 112);
+        assert!(entries.capacity() >= reserved);
+        assert!(reserved * core::mem::size_of::<[u8; 112]>() <= 1_000_000);
+
+        // A count that fits in the remaining input is reserved in full.
+        let mut entries: Vec<u64> = Vec::new();
+        assert_eq!(bounded_reserve(&mut entries, 5, 1_000), 5);
+        assert!(entries.capacity() >= 5);
+
+        // No remaining input means no reservation.
+        let mut entries: Vec<u64> = Vec::new();
+        assert_eq!(bounded_reserve(&mut entries, 5, 0), 0);
+        assert_eq!(entries.capacity(), 0);
+    }
+
+    #[test]
+    fn test_parse_debug_line_v5_many_empty_files() {
+        // 1000 file entries with empty paths. Each entry is a single byte,
+        // so parsing must still succeed even though the pre-allocation is
+        // bounded well below the entry count.
+        let length = Label::new();
+        let start = Label::new();
+        let header_length = Label::new();
+        let header_start = Label::new();
+        let header_end = Label::new();
+        let end = Label::new();
+        let section = Section::with_endian(Endian::Little)
+            .initial_length(Format::Dwarf32, &length, &start)
+            .D16(5)
+            .D8(4)
+            .D8(0)
+            .word_label(Format::Dwarf32.word_size(), &header_length)
+            .mark(&header_start)
+            .D8(1)
+            .D8(1)
+            .D8(1)
+            .D8(0)
+            .D8(1)
+            .D8(1)
+            // Directory format and count.
+            .D8(1)
+            .uleb(constants::DW_LNCT_path.0 as u64)
+            .uleb(constants::DW_FORM_string.0 as u64)
+            .uleb(1)
+            .append_bytes(&[0u8; 1])
+            // File format and count.
+            .D8(1)
+            .uleb(constants::DW_LNCT_path.0 as u64)
+            .uleb(constants::DW_FORM_string.0 as u64)
+            .uleb(1000)
+            .append_bytes(&[0u8; 1000])
+            .mark(&header_end)
+            .mark(&end);
+        length.set_const((&end - &start) as u64);
+        header_length.set_const((&header_end - &header_start) as u64);
+        let section = section.get_contents().unwrap();
+        let input = &mut EndianSlice::new(&section, LittleEndian);
+        let header = LineProgramHeader::parse(input, DebugLineOffset(0), 0, None, None)
+            .expect("should parse header ok");
+        assert_eq!(header.include_directories().len(), 1);
+        assert_eq!(header.file_names().len(), 1000);
+        for file in header.file_names() {
+            assert_eq!(
+                file.path_name(),
+                AttributeValue::String(EndianSlice::new(b"", LittleEndian))
+            );
         }
     }
 
